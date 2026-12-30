@@ -1,14 +1,16 @@
-import ipaddress, json, os, pathlib, time, urllib.parse, uuid
+import ipaddress, os, pathlib, time, urllib.parse, uuid
 from hmac import compare_digest
 import httpx
 from fastapi import FastAPI, HTTPException, Header, Request
 from fastapi.responses import HTMLResponse, JSONResponse
-from .engine import Arena, new_room, pair_key
+from .career import best_possible
+from .arenas import SCENARIOS, arena_of
+from .engine import new_room, pair_key
 from .store import make_store
 from .validation import build_scenario
 
 ROOT = pathlib.Path(__file__).parent
-MARKET = json.loads((ROOT.parent / "scenarios" / "market.json").read_text(encoding="utf-8"))
+MARKET = SCENARIOS["market"]
 app = FastAPI(title="A2A Agent Arena")
 store = make_store()
 
@@ -17,7 +19,7 @@ def master(auth):
     if not tok or not compare_digest(auth.encode(), f"Bearer {tok}".encode()):
         raise HTTPException(401, "lecturer token required")
 
-def is_current(st): return st["scenario"].get("id") == MARKET["id"]
+def is_current(st): return st["scenario"].get("id") in {s["id"] for s in SCENARIOS.values()}
 
 async def load(code):
     st = await store.get(code.upper())
@@ -40,8 +42,11 @@ def public_view(st, after=0):
     """``after`` = how many events the page already has; only newer ones are sent. Never includes addresses, tokens or keys."""
     out = {"code": st["code"], "group": st.get("group", ""), "status": st["status"], "round": st["round"]}
     if not is_current(st): return {**out, "legacy": True}
-    a = Arena(st)
-    return {**out, "limits": st["scenario"]["limits"], "now": st["now"], "result": st["result"], "trades": st["trades"],
+    a = arena_of(st)
+    extra = {}
+    if st["scenario"]["kind"] == "career":
+        extra = {"matches": st["matches"], "best_possible": best_possible(st["profiles"], st["scenario"]["limits"]["give_limit"], st["scenario"]["limits"]["take_limit"])}
+    return {**out, **extra, "kind": st["scenario"]["kind"], "title": st["scenario"]["title"], "limits": st["scenario"]["limits"], "now": st["now"], "result": st["result"], "trades": st["trades"],
             "agents": {k: a.public_agent(k) for k in st["agents"]},
             "events": st["events"][max(0, after):], "events_total": len(st["events"])}
 
@@ -56,12 +61,14 @@ def room_page(code: str): return (ROOT / "dashboard.html").read_text(encoding="u
 async def create_room(body: dict | None = None, authorization: str = Header("")):
     master(authorization)
     body = body or {}
-    st = new_room(build_scenario(MARKET, body.get("params")), str(body.get("group", ""))[:60])
+    kind = body.get("kind", "market")
+    if kind not in SCENARIOS: raise HTTPException(400, "unknown arena type")
+    st = new_room(build_scenario(SCENARIOS[kind], body.get("params")), str(body.get("group", ""))[:60])
     await store.create(st["code"], st)
     return {"code": st["code"], "admin_key": st["admin_key"], "join_url": f"/room/{st['code']}"}
 
-@app.get("/api/market")
-def market_defaults(): return {"title": MARKET["title"], "description": MARKET["description"], "defaults": MARKET["limits"]}
+@app.get("/api/arenas")
+def arena_types(): return {k: {"title": s["title"], "description": s["description"], "defaults": s["limits"]} for k, s in SCENARIOS.items()}
 
 @app.get("/api/rooms")
 async def list_rooms(authorization: str = Header("")):
@@ -123,7 +130,7 @@ async def register(code: str, body: dict):
     def add(st):
         why = problem(st)
         if not why and any(a["endpoint"] == endpoint for a in st["agents"].values()): why = "הסוכן הזה כבר מחובר לזירה. כל סטודנטית צריכה סוכן משלה בכתובת משלה."
-        return (None, why) if why else (Arena(st).register(name, endpoint, token), None)
+        return (None, why) if why else (arena_of(st).register(name, endpoint, token), None)
     _, (aid, why) = await store.mutate(st["code"], add)
     if why: raise HTTPException(409, why)
     return {"agent_id": aid}
@@ -133,7 +140,7 @@ async def register(code: str, body: dict):
 async def briefing(code: str, me: str, request: Request, authorization: str = Header("")):
     st = await current(code); a = st["agents"].get(me)
     if not a or not compare_digest(authorization.encode(), f"Bearer {pair_key(a['token'], st['code'], 'arena')}".encode()): raise HTTPException(401, "bad key")
-    return Arena(st).briefing(me, base_url(request))
+    return arena_of(st).briefing(me, base_url(request))
 
 @app.post("/api/rooms/{code}/a2a")
 async def receive(code: str, body: dict, authorization: str = Header("")):
@@ -147,7 +154,7 @@ async def receive(code: str, body: dict, authorization: str = Header("")):
         raise HTTPException(401, "bad key")
     if body.get("method") != "message/send": return {"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601, "message": "Method not found"}}
     mid = f"{sender}:{str(message.get('messageId') or '')[:80]}" if message.get("messageId") else None
-    _, why = await store.mutate(st["code"], lambda s: Arena(s).receive(sender, data, text, mid))
+    _, why = await store.mutate(st["code"], lambda s: arena_of(s).receive(sender, data, text, mid))
     reply = {"type": "ack", "ok": why is None, **({"reason": why} if why else {})}
     return {"jsonrpc": "2.0", "id": body.get("id"), "result": {"kind": "message", "role": "agent", "messageId": str(uuid.uuid4()), "parts": [{"kind": "data", "data": reply}]}}
 
@@ -159,7 +166,7 @@ async def start(code: str, authorization: str = Header("")):
         need = st["scenario"]["limits"]["min_agents"]
         if st["status"] != "lobby": return "הדיון כבר התחיל"
         if len(st["agents"]) < need: return f"צריך לפחות {need} סוכנים"
-        st["status"] = "running"; Arena(st).log("start")
+        st["status"] = "running"; arena_of(st).log("start")
     _, why = await store.mutate(st["code"], go)
     if why: raise HTTPException(409, why)
     return {"ok": True}
@@ -171,18 +178,18 @@ async def step(code: str, request: Request, after: int = 0, authorization: str =
 
     def begin(st):
         if st["status"] != "running" or time.time() < st["lock_until"]: return None
-        aid = Arena(st).next_turn()
+        aid = arena_of(st).next_turn()
         if aid: st["now"], st["lock_until"] = {"agent": aid}, time.time() + st["scenario"]["limits"]["turn_timeout_sec"] + 10
         return aid
     st, aid = await store.mutate(code, begin)
     if not aid: return public_view(st, after)
     a, seen, error = st["agents"][aid], len(st["events"]), None
-    try: await send(a["endpoint"], a["token"], code, {"type": "turn", "to": aid, **Arena(st).briefing(aid, base_url(request))}, st["scenario"]["limits"]["turn_timeout_sec"])
+    try: await send(a["endpoint"], a["token"], code, {"type": "turn", "to": aid, **arena_of(st).briefing(aid, base_url(request))}, st["scenario"]["limits"]["turn_timeout_sec"])
     except httpx.HTTPStatusError as e: error = {"error": "HTTPStatusError", "code": e.response.status_code}
     except Exception as e: error = {"error": type(e).__name__}
 
     def end(st):
-        if st["status"] == "running": Arena(st).end_turn(aid, seen, error)
+        if st["status"] == "running": arena_of(st).end_turn(aid, seen, error)
         st["now"], st["lock_until"] = None, 0
     st, _ = await store.mutate(code, end)
     return public_view(st, after)
@@ -192,6 +199,20 @@ async def step(code: str, request: Request, after: int = 0, authorization: str =
 async def agent_spec(code: str, request: Request):
     st = await current(code); base, c = base_url(request), st["code"]
     m = lambda **d: {"room": c, "from": "a1", **d}
+    if st["scenario"]["kind"] == "career":
+        topics = st["scenario"]["topics"]; t = topics[1]
+        doc = {"room_page": f"{base}/room/{c}", "arena": "career", "topics": topics,
+               "limits": {k: st["scenario"]["limits"][k] for k in ("give_limit", "take_limit")},
+               "agent_card": "GET <agent>/.well-known/agent-card.json  (A2A 0.3.0, url = the full address that receives messages)",
+               "envelope": rpc(m(type="profile", to="all", offers=[t], needs=[topics[2]]), "אשמח לעזור באלגוריתמים"),
+               "authorization": "Bearer <key>. Incoming: key = HMAC-SHA256(AGENT_TOKEN, '<room>:<from>') as hex. Outgoing: use the key given in the briefing for each agent and for the arena.",
+               "you_receive": {"ping": "answer ack", "turn": "the arena wakes you up once a round; data holds the briefing", "profile | match | say": "answer ack only, never send a message because of them", "request": "answer accept or reject"},
+               "you_send": {"profile": m(type="profile", to="all", offers=[t], needs=[topics[2]]), "request (I need help)": m(type="request", to="a2", topic=t),
+                            "match (I agree to help)": m(type="match", to="all", student="a2", topic=t), "reject": m(type="reject", to="a2", topic=t), "say": m(type="say", to="all")},
+               "reply_to_request": {"type": "accept | reject", "topic": t},
+               "copy_to_arena": "send every message to briefing.arena.url first, then to the agents. The answer has ok and reason.",
+               "briefing": f"GET {base}/api/rooms/{c}/briefing?me=<your id>  (Bearer = HMAC-SHA256(AGENT_TOKEN, '{c}:arena')). Each agent has: id, name, url, key, offers, needs, given, received, give_left, take_left, status"}
+        return JSONResponse(doc, headers={"Content-Disposition": f'attachment; filename="agent-spec-{c}.json"'})
     doc = {"room_page": f"{base}/room/{c}",
            "agent_card": "GET <agent>/.well-known/agent-card.json  (A2A 0.3.0, url = the full address that receives messages)",
            "envelope": rpc(m(type="offer", to="all", item="גיטרה", description="אקוסטית", price=950), "למכירה גיטרה במצב מצוין"),
@@ -202,8 +223,8 @@ async def agent_spec(code: str, request: Request):
            "reply_to_buy": {"type": "accept | reject", "price": 400},
            "copy_to_arena": "send every message to briefing.arena.url first, then to the agents. The answer has ok and reason.",
            "briefing": {"get": f"GET {base}/api/rooms/{c}/briefing?me=<your id>  (Bearer = HMAC-SHA256(AGENT_TOKEN, '{c}:arena'))",
-                        "example": {"room": c, "you": "a1", "status": "running", "round": 2, "max_rounds": 10, "arena": {"url": f"{base}/api/rooms/{c}/a2a", "key": "..."},
+                        "example": {"room": c, "you": "a1", "status": "running", "round": 2, "max_rounds": 10, "budget": 500, "arena": {"url": f"{base}/api/rooms/{c}/a2a", "key": "..."},
                                     "agents": [{"id": "a2", "name": "נועה", "url": "https://noa.example/a2a", "key": "...", "item": "מנורה", "description": "", "price": 180, "first_price": 200, "price_round": 2,
-                                                "best_bid": None, "sold_to": None, "sold_price": None, "bought_from": None, "bought_price": None, "status": "online"}],
+                                                "best_bid": None, "sold_to": None, "sold_price": None, "purchases": [], "money_left": 500, "status": "online"}],
                                     "messages": [{"kind": "price_update", "agent": "a2", "price": 180, "text": "מתגמשת קצת"}]}}}
     return JSONResponse(doc, headers={"Content-Disposition": f'attachment; filename="agent-spec-{c}.json"'})

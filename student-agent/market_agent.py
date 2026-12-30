@@ -9,6 +9,7 @@ import hashlib, hmac, re, uuid
 from concurrent.futures import ThreadPoolExecutor
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
+import career_agent
 
 REQUIRED_PRICES = ("start_price", "min_price", "buy_max_price")
 
@@ -18,6 +19,8 @@ def check_config(c):
     for k in REQUIRED_PRICES:
         if type(c.get(k)) is not int or c[k] <= 0: raise ValueError(f"agent_config: {k} must be a positive whole number")
     if c["min_price"] > c["start_price"]: raise ValueError("agent_config: min_price cannot be higher than start_price")
+    for k in ("can_help", "need_help"):
+        if not isinstance(c.get(k, []), list): raise ValueError(f"agent_config: {k} must be a list")
 
 
 def pair_key(token, room, sender): return hmac.new(token.encode(), f"{room}:{sender}".encode(), hashlib.sha256).hexdigest()
@@ -34,7 +37,8 @@ class Market:
         self.round, self.max_rounds, self.messages = briefing["round"], briefing["max_rounds"], briefing["messages"]
         self.mine = next(a for a in briefing["agents"] if a["id"] == self.me)
         self.others = [a for a in briefing["agents"] if a["id"] != self.me]
-        self.sold, self.bought = bool(self.mine["sold_to"]), bool(self.mine["bought_from"])
+        self.sold, self.bought = bool(self.mine["sold_to"]), list(self.mine["purchases"])
+        self.money_left = self.mine["money_left"]
         self.offers = [a for a in self.others if a["item"] and not a["sold_to"] and a["status"] != "dead"]     # what can be bought now
 
     def leaks(self, text):
@@ -72,20 +76,23 @@ def build_agent(config, name, token, brain, arena_url):
     def agent_card(request: Request):
         h = request.headers
         base = f"{h.get('x-forwarded-proto', request.url.scheme).split(',')[0]}://{h.get('x-forwarded-host', h.get('host', ''))}{request.scope.get('root_path', '')}"
-        return {"name": name, "description": f"Market agent selling: {config['sell_item']}", "version": "3.0", "protocolVersion": "0.3.0",
+        return {"name": name, "description": "Student agent for the A2A arena", "version": "3.0", "protocolVersion": "0.3.0",
                 "url": f"{base}/a2a", "preferredTransport": "JSONRPC", "capabilities": {"streaming": False},
                 "defaultInputModes": ["application/json", "text/plain"], "defaultOutputModes": ["application/json", "text/plain"],
-                "skills": [{"id": "trade", "name": "Trade", "description": "Sells one product and buys one product", "tags": ["market"]}],
+                "skills": [{"id": "arena", "name": "Arena", "description": "Trades in the market and schedules help sessions", "tags": ["market", "career"]}],
                 "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}}, "security": [{"bearer": []}]}
 
     def on_turn(m):
-        for move in (brain.decide(m) or [])[:4]:
+        for move in (brain.decide(m) or [])[:12]:
             kind, text, price = move.get("type"), move.get("text") or "", move.get("price")
             if kind == "offer" and not m.sold and type(price) is int and price >= config["min_price"]:
                 m.send({"type": "offer", "to": "all", "item": config["sell_item"], "description": config.get("sell_description", ""), "price": price}, text)
-            elif kind == "buy" and not m.bought and type(price) is int and 0 < price <= config["buy_max_price"] and move.get("to") in [o["id"] for o in m.offers]:
+            elif kind == "buy" and type(price) is int and 0 < price <= min(config["buy_max_price"], m.money_left) and move.get("to") in [o["id"] for o in m.offers]:
                 _, answer = m.send({"type": "buy", "to": move["to"], "price": price}, text)
-                m.bought = answer.get("type") == "accept"
+                if answer.get("type") == "accept":
+                    m.money_left -= price
+                    m.bought.append({"seller": move["to"], "price": price})
+                    m.offers = [o for o in m.offers if o["id"] != move["to"]]
             elif kind == "say" and text and not m.leaks(text):
                 m.send({"type": "say", "to": move["to"] if move.get("to") in [o["id"] for o in m.others] else "all"}, text)
 
@@ -106,11 +113,19 @@ def build_agent(config, name, token, brain, arena_url):
         if not token or not hmac.compare_digest(authorization.encode(), f"Bearer {pair_key(token, room, sender)}".encode()): raise HTTPException(401, "bad key")
         if body.get("method") != "message/send": return {"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601, "message": "Method not found"}}
         answer, text = {"type": "ack"}, ""
-        if kind == "turn" and sender == "arena": on_turn(Market(data, config))
-        elif kind == "buy" and type(data.get("price")) is int:
+        def fetch():
             r = httpx.get(f"{arena_url}/api/rooms/{room}/briefing", params={"me": str(data.get("to"))}, timeout=15,
                           headers={"Authorization": f"Bearer {pair_key(token, room, 'arena')}"}); r.raise_for_status()
-            m = Market(r.json(), config)
+            return r.json()
+
+        if kind == "turn" and sender == "arena":
+            if data.get("kind") == "career": career_agent.on_turn(career_agent.Career(data, config), brain)
+            else: on_turn(Market(data, config))
+        elif kind == "request" and isinstance(data.get("topic"), str):
+            m = career_agent.Career(fetch(), config)
+            answer, text = career_agent.on_request(m, brain, next(a for a in m.others if a["id"] == sender), data["topic"])
+        elif kind == "buy" and type(data.get("price")) is int:
+            m = Market(fetch(), config)
             answer, text = on_buy(m, next(a for a in m.others if a["id"] == sender), data["price"])
         parts = ([{"kind": "text", "text": text}] if text else []) + [{"kind": "data", "data": answer}]
         return {"jsonrpc": "2.0", "id": body.get("id"), "result": {"kind": "message", "role": "agent", "messageId": str(uuid.uuid4()), "parts": parts}}

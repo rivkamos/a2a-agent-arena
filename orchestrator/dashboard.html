@@ -74,7 +74,7 @@ pre{font-size:12px;direction:ltr;text-align:left;overflow:auto;max-height:340px;
 <body>
 <div class="wrap">
   <header class="top">
-    <h1>שוק הסוכנים</h1><span class="badge" id="stt">טוען…</span><span id="rnd"></span>
+    <h1 id="ttl">זירת הסוכנים</h1><span class="badge" id="stt">טוען…</span><span id="rnd"></span>
     <span class="sp">קוד זירה <b id="cd"></b> · <a href="/">דף הבית</a></span>
   </header>
 
@@ -100,7 +100,7 @@ pre{font-size:12px;direction:ltr;text-align:left;overflow:auto;max-height:340px;
 
   <div class="cols">
     <section class="panel"><h2>הדיון <small id="flt"></small></h2><div id="feed" tabindex="0" aria-label="הדיון"></div></section>
-    <section class="panel side"><h2>המוצרים <small>לחיצה על מוצר מציגה רק את הסוכן שלו</small></h2><div id="cards"></div></section>
+    <section class="panel side"><h2><span id="side">המוצרים</span> <small>לחיצה על כרטיס מציגה רק את הסוכן הזה</small></h2><div id="cards"></div></section>
   </div>
   <details class="panel"><summary>נתונים טכניים</summary><pre id="raw"></pre></details>
 </div>
@@ -119,8 +119,8 @@ const nm=id=>esc(S.agents[id]?.name||id),raw=id=>S.agents[id]?.name||id;
 const av=id=>`<div class="av" style="background:${col(id)}" aria-hidden="true">${esc([...String(raw(id)).trim()][0]||'?')}</div>`;
 
 /* ---- plain-language explanations ---- */
-const WHY={all_goals_done:'כל הסוכנים מכרו וקנו',idle:'כמה סבבים ברצף בלי הצעה חדשה',time_up:'נגמרו הסבבים',no_agents_left:'כל הסוכנים הפסיקו לענות'};
-const RULES=[[/already sold/,()=>'המוצר כבר נמכר'],[/already bought/,()=>'הקונה כבר קנה מוצר, ומותר לקנות רק אחד'],[/not offered a product/,()=>'עוד לא הוצע מוצר למכירה'],[/did not offer this price/,()=>'דווחה מכירה במחיר שהקונה לא הציע'],
+const WHY={all_goals_done:'כל הסוכנים מכרו ואין מה לקנות',idle:'כמה סבבים ברצף בלי הצעה חדשה',time_up:'נגמרו הסבבים',no_agents_left:'כל הסוכנים הפסיקו לענות'};
+const RULES=[[/no sessions left to give/,()=>'לעוזרת לא נשארו מפגשים לתת'],[/no sessions left to receive/,()=>'לא נשארו מפגשים לקבל'],[/does not match the two profiles/,()=>'הנושא לא מתאים לשתיהן או כבר טופל'],[/did not ask for this session/,()=>'דווח מפגש שלא התבקש'],[/unknown topic/,()=>'נושא שלא קיים בזירה'],[/must be a list of the arena topics/,()=>'הפרופיל כולל נושא שלא קיים בזירה'],[/profile is empty/,()=>'הפרופיל ריק'],[/already sold/,()=>'המוצר כבר נמכר'],[/enough money/,()=>'אין מספיק כסף בתקציב'],[/not offered a product/,()=>'עוד לא הוצע מוצר למכירה'],[/did not offer this price/,()=>'דווחה מכירה במחיר שהקונה לא הציע'],
  [/price must be/,()=>'המחיר צריך להיות מספר שלם חיובי'],[/item is missing/,()=>'חסר שם מוצר בהצעה'],[/must be the id/,()=>'ההודעה מיועדת לסוכן שלא קיים'],[/too many messages/,()=>'יותר מדי הודעות בסבב אחד'],[/^unknown message type (.*)$/,m=>`סוג הודעה לא מוכר: ${m[1]}`]];
 const why=t=>{for(const [re,f] of RULES){const m=String(t).match(re);if(m)return esc(f(m))}return esc(t)};
 const errText=e=>e.code===401||e.code===403?'ה-Token שהוזן בזירה לא מתאים לסוכן':/Timeout/.test(e.error)?'הסוכן לא ענה בזמן':e.code?`הסוכן החזיר שגיאה ${+e.code}`:/Connect/.test(e.error)?'אי אפשר להתחבר לסוכן':'הסוכן החזיר תשובה לא תקינה';
@@ -132,21 +132,24 @@ const move=(cls,tag,txt)=>`<div class="move"><span class="tag ${cls}">${tag}</sp
 function line(e){
   const it=esc(e.item);
   switch(e.kind){
-    case 'register':return `<div class="sys">${nm(e.agent)} הצטרף לשוק</div>`;
+    case 'register':return `<div class="sys">${nm(e.agent)} ${S.kind==='career'?'הצטרפה לזירה':'הצטרף לשוק'}</div>`;
     case 'start':return '<div class="sys">הדיון התחיל</div>';
     case 'round':return `<div class="round">סבב ${+e.n}</div>`;
     case 'speak':return bubble(e);
     case 'post':return bubble(e,move('','למכירה',`${it} <b>${nis(e.price)}</b>`));
     case 'price_update':return bubble(e,move('down',e.price<e.old_price?'הורדת מחיר':'העלאת מחיר',`${it} <s>${nis(e.old_price)}</s> <b>${nis(e.price)}</b>`));
     case 'buy':return bubble(e,move('buy','רוצה לקנות',`${it} ב-<b>${nis(e.price)}</b>`));
-    case 'reject':return bubble(e,move('no','לא מוכר',`ב-${nis(e.price)}`));
+    case 'reject':return bubble(e,e.topic?move('no','לא הפעם',esc(e.topic)):move('no','לא מוכר',`ב-${nis(e.price)}`));
     case 'trade':return `<div class="deal">🤝 נסגרה עסקה: ${it} ב-${nis(e.price)}<br>${nm(e.seller)} מכר ל${nm(e.buyer)}${e.text?`<div class="say">"${esc(e.text)}"</div>`:''}</div>`;
+    case 'profile':return bubble(e,move('','יכולה לעזור',esc(e.offers?.join(', ')||'—'))+move('buy','צריכה עזרה',esc(e.needs?.join(', ')||'—')));
+    case 'request':return bubble(e,move('buy','מבקשת עזרה',`<b>${esc(e.topic)}</b>`));
+    case 'match':return `<div class="deal">🤝 נקבע מפגש: ${esc(e.topic)}<br>${nm(e.helper)} עוזרת ל${nm(e.student)}${e.text?`<div class="say">"${esc(e.text)}"</div>`:''}</div>`;
     case 'wait':return `<div class="sys" data-w="1">בלי שינוי: ${nm(e.agent)}`+WE;
     case 'rejected':{const k=e.agent+e.reason;if(seen.has(k))return '';seen.add(k);return `<div class="sys bad">דיווח לא תקין של ${nm(e.agent)}: ${why(e.reason)}</div>`}
     case 'agent_error':return `<div class="sys bad">${nm(e.agent)}: ${errText(e)}${e.left?'. הסוכן יצא מהדיון':''}</div>`;
-    case 'finish':return `<div class="round">השוק נסגר: ${esc(WHY[e.reason]||e.reason)}</div>`;
+    case 'finish':return `<div class="round">${S.kind==='career'?'הזירה נסגרה':'השוק נסגר'}: ${esc(WHY[e.reason]||e.reason)}</div>`;
   }return ''}
-const about=(e,id)=>[e.agent,e.to,e.seller,e.buyer].includes(id);
+const about=(e,id)=>[e.agent,e.to,e.seller,e.buyer,e.helper,e.student].includes(id);
 function drawFeed(all){
   const f=$('feed'),end=f.scrollHeight-f.scrollTop-f.clientHeight<90;
   if(all){drawn=0;seen.clear();f.innerHTML=''}
@@ -160,28 +163,35 @@ function drawFeed(all){
   if(end||all)f.scrollTop=f.scrollHeight}
 
 function render(){
-  if(!S)return;const s=S,ids=Object.keys(s.agents),run=s.status==='running',lim=s.limits,mr=lim.max_rounds||1;
+  if(!S)return;const s=S,ids=Object.keys(s.agents),run=s.status==='running',lim=s.limits,mr=lim.max_rounds||1,career=s.kind==='career';
+  $('ttl').textContent=career?'Career Arena':'שוק הסוכנים';$('side').textContent=career?'המשתתפות':'המוצרים';
+  if(career)WHY.all_goals_done='אין עוד מפגשים שאפשר לתאם';
   $('stt').className='badge '+s.status;$('stt').textContent={lobby:'ממתינים להתחלה',running:paused?'בהשהיה':'הדיון פעיל',finished:'הסתיים'}[s.status]||s.status;
-  $('rnd').textContent=s.round?`סבב ${s.round} מתוך ${mr} · ${s.trades.length} עסקאות`:'';$('rbar').style.width=Math.min(100,s.round/mr*100)+'%';
+  $('rnd').textContent=s.round?`סבב ${s.round} מתוך ${mr} · ${career?s.matches.length+' מפגשים':s.trades.length+' עסקאות'}`:'';$('rbar').style.width=Math.min(100,s.round/mr*100)+'%';
   const need=lim.min_agents||2;
-  $('now').textContent=netErr?'אין כרגע קשר עם הזירה, מנסה שוב…':s.status==='lobby'?(ids.length<need?`מחוברים ${ids.length} סוכנים. צריך לפחות ${need} כדי להתחיל.`:`מחוברים ${ids.length} סוכנים. אפשר להתחיל.`):s.status==='finished'?'השוק נסגר: '+(WHY[s.result?.reason]||'')
+  $('now').textContent=netErr?'אין כרגע קשר עם הזירה, מנסה שוב…':s.status==='lobby'?(ids.length<need?`מחוברים ${ids.length} סוכנים. צריך לפחות ${need} כדי להתחיל.`:`מחוברים ${ids.length} סוכנים. אפשר להתחיל.`):s.status==='finished'?(career?'הזירה נסגרה: ':'השוק נסגר: ')+(WHY[s.result?.reason]||'')
     :s.now?`${raw(s.now.agent)} חושב ומדבר עם האחרים…`:paused?'הדיון בהשהיה':'ממתין למהלך הבא';
   $('go').style.display=s.status==='lobby'?'':'none';$('go').disabled=ids.length<need;$('pz').style.display=run?'':'none';$('pz').textContent=paused?'▶ המשך':'⏸ השהיה';
   $('joinbox').style.display=s.status==='lobby'?'':'none';
 
-  const bad={};EV.forEach(e=>{if(['post','price_update','trade'].includes(e.kind))for(const k in bad)if(bad[k].e.agent===e.agent)delete bad[k];if(e.kind==='rejected'){const k=e.agent+'|'+e.reason;(bad[k]??={e,n:0}).n++}});
+  const bad={};EV.forEach(e=>{if(['post','price_update','trade','profile','match'].includes(e.kind))for(const k in bad)if(bad[k].e.agent===e.agent)delete bad[k];if(e.kind==='rejected'){const k=e.agent+'|'+e.reason;(bad[k]??={e,n:0}).n++}});
   const W=Object.values(bad).filter(x=>x.n>=3&&!/already/.test(x.e.reason)).map(({e,n})=>`<div class="warn"><b>צריך לתקן את הסוכן ${nm(e.agent)}:</b> ${why(e.reason)} (${n} פעמים).</div>`);
   ids.filter(k=>s.agents[k].status==='dead').forEach(k=>W.push(`<div class="warn"><b>${nm(k)} יצא מהדיון:</b> ${errText(EV.findLast(e=>e.kind==='agent_error'&&e.agent===k)||{})}.</div>`));
   $('warn').innerHTML=W.join('');
 
-  $('cards').innerHTML=ids.map(k=>{const a=s.agents[k],i=a.item,b=!a.sold_to&&a.best_bid,p=a.sold_price??a.price;
+  if(career)$('cards').innerHTML=ids.map(k=>{const a=s.agents[k];
+    return `<button class="ag ${s.now?.agent===k?'on':''} ${sel===k?'sel':''}" data-k="${k}" aria-pressed="${sel===k}"><div class="l1">${av(k)}<div><div class="nm">${nm(k)}</div><div class="it">יכולה לעזור: ${esc(a.offers.join(', ')||'—')}</div><div class="it">צריכה עזרה: ${esc(a.needs.join(', ')||'—')}</div></div></div>
+    <div class="l2">${a.given.map(x=>`<span class="chip ok">✓ עוזרת ל${nm(x.student)}: ${esc(x.topic)}</span>`).join('')}${a.received.map(x=>`<span class="chip ok">✓ מקבלת מ${nm(x.helper)}: ${esc(x.topic)}</span>`).join('')}<span class="chip">לתת: ${+a.give_left} · לקבל: ${+a.take_left}</span>${a.status==='dead'?'<span class="chip bad">יצא</span>':a.status!=='online'?'<span class="chip bad">לא עונה</span>':''}</div></button>`}).join('')||'<div class="empty">עוד אין משתתפות</div>';
+  else $('cards').innerHTML=ids.map(k=>{const a=s.agents[k],i=a.item,b=!a.sold_to&&a.best_bid,p=a.sold_price??a.price;
     return `<button class="ag ${s.now?.agent===k?'on':''} ${sel===k?'sel':''}" data-k="${k}" aria-pressed="${sel===k}"><div class="l1">${av(k)}<div><div class="nm">${nm(k)}</div><div class="it">${esc(i||'עוד לא הציע מוצר')}${a.description?' · '+esc(a.description):''}</div></div><div class="pr">${p?`<b>${nis(p)}</b>${a.first_price!==p?`<s>${nis(a.first_price)}</s>`:''}`:''}</div></div>
-    <div class="l2">${a.sold_to?`<span class="chip ok">✓ נמכר ל${nm(a.sold_to)}</span>`:`<span class="chip">${p?'למכירה':'ממתין להצעה'}</span>`}${a.bought_from?`<span class="chip ok">✓ קנה: ${esc(s.agents[a.bought_from].item)}</span>`:'<span class="chip">עוד לא קנה</span>'}${b?`<span class="chip bid">הצעה הכי גבוהה: ${nis(b.price)} (${nm(b.by)})</span>`:''}${a.status==='dead'?'<span class="chip bad">יצא</span>':a.status!=='online'?'<span class="chip bad">לא עונה</span>':''}</div></button>`}).join('')||'<div class="empty">עוד אין מוצרים</div>';
+    <div class="l2">${a.sold_to?`<span class="chip ok">✓ נמכר ל${nm(a.sold_to)}</span>`:`<span class="chip">${p?'למכירה':'ממתין להצעה'}</span>`}${a.purchases.map(x=>`<span class="chip ok">✓ קנה: ${esc(x.item)}</span>`).join('')}<span class="chip">נשארו ${nis(a.money_left)}</span>${b?`<span class="chip bid">הצעה הכי גבוהה: ${nis(b.price)} (${nm(b.by)})</span>`:''}${a.status==='dead'?'<span class="chip bad">יצא</span>':a.status!=='online'?'<span class="chip bad">לא עונה</span>':''}</div></button>`}).join('')||'<div class="empty">עוד אין מוצרים</div>';
   $('flt').innerHTML=sel?`מציג רק את ${nm(sel)} · <a href="#" id="clr">הצגת הכול</a>`:'';
 
   const r=s.result;$('resbox').classList.toggle('on',!!r);
-  if(r){$('win').textContent=`סיכום: ${s.trades.length} עסקאות`;
-    $('sc').innerHTML=`<table><tr><th>סוכן</th><th>מוצר</th><th>מחיר פתיחה</th><th>נמכר ב-</th><th>קנה</th><th>שילם</th></tr>${ids.map(k=>s.agents[k]).map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.item??'—')}</td><td>${nis(x.first_price)}</td><td>${x.sold_to?nis(x.sold_price):'לא נמכר'}</td><td>${x.bought_from?esc(s.agents[x.bought_from].item):'לא קנה'}</td><td>${nis(x.bought_price)}</td></tr>`).join('')}</table>`}
+  if(r&&career){$('win').textContent=`סיכום: ${s.matches.length} מפגשים מתוך ${s.best_possible} אפשריים`;
+    $('sc').innerHTML=`<table><tr><th>עוזרת</th><th>מקבלת</th><th>נושא</th></tr>${s.matches.map(x=>`<tr><td>${nm(x.helper)}</td><td>${nm(x.student)}</td><td>${esc(x.topic)}</td></tr>`).join('')}</table><p>בלי מענה: ${ids.filter(k=>!s.agents[k].received.length).map(nm).join(', ')||'אין, כולן קיבלו עזרה'}</p>`}
+  else if(r){$('win').textContent=`סיכום: ${s.trades.length} עסקאות`;
+    $('sc').innerHTML=`<table><tr><th>סוכן</th><th>מוצר</th><th>מחיר פתיחה</th><th>נמכר ב-</th><th>קנה</th><th>נשאר</th></tr>${ids.map(k=>s.agents[k]).map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.item??'—')}</td><td>${nis(x.first_price)}</td><td>${x.sold_to?nis(x.sold_price):'לא נמכר'}</td><td>${x.purchases.map(p=>`${esc(p.item)} (${nis(p.price)})`).join(', ')||'לא קנה'}</td><td>${nis(x.money_left)}</td></tr>`).join('')}</table>`}
   if($('raw').parentNode.open)$('raw').textContent=JSON.stringify({...s,events:EV},null,2)}
 
 document.addEventListener('click',e=>{const a=e.target.closest('.ag');if(a){sel=sel===a.dataset.k?null:a.dataset.k}else if(e.target.id==='clr'){e.preventDefault();sel=null}else return;render();drawFeed(true)});

@@ -1,0 +1,24 @@
+{
+  "id": "career-a2a",
+  "kind": "career",
+  "title": "Career Arena: זירת מחפשות עבודה",
+  "description": "כל סטודנטית מגדירה במה היא יכולה לעזור ובמה היא צריכה עזרה. הסוכנים מתאמים מפגשים ישירות זה עם זה.",
+  "goal": "לקבל עזרה בנושא שאת צריכה, ולעזור בנושא שאת חזקה בו.",
+  "topics": [
+    "הכנה לראיון במיקרוסופט",
+    "אלגוריתמים",
+    "שיפור קורות חיים",
+    "System Design",
+    "סימולציית ראיון"
+  ],
+  "limits": {
+    "max_rounds": 10,
+    "turn_timeout_sec": 45,
+    "max_failures": 2,
+    "min_agents": 2,
+    "max_agents": 12,
+    "give_limit": 1,
+    "take_limit": 1
+  },
+  "idle_rounds": 3
+}

@@ -1,8 +1,8 @@
-"""Market parameters (lecturer) validation."""
+"""Arena parameters (lecturer) validation."""
 import copy
 from fastapi import HTTPException
 
-LIMIT_BOUNDS = {"max_rounds": (1, 50), "turn_timeout_sec": (3, 60), "max_failures": (0, 10), "min_agents": (2, 30), "max_agents": (2, 30)}
+LIMIT_BOUNDS = {"max_rounds": (1, 50), "turn_timeout_sec": (3, 60), "max_failures": (0, 10), "min_agents": (2, 30), "max_agents": (2, 30), "budget": (1, 100_000), "give_limit": (1, 5), "take_limit": (1, 5)}
 
 
 def _bad(msg): raise HTTPException(400, msg)
@@ -15,7 +15,7 @@ def build_scenario(base, params):
     """Copy the market template and apply the lecturer's parameters (whitelisted + range-checked)."""
     s, params = copy.deepcopy(base), params or {}
     for k, v in params.items():
-        if k in LIMIT_BOUNDS:
+        if k in LIMIT_BOUNDS and k in s["limits"]:          # each arena type has its own limits
             lo, hi = LIMIT_BOUNDS[k]
             if not is_int(v) or not lo <= v <= hi: _bad(f"{k} must be an integer {lo}-{hi}")
             s["limits"][k] = v

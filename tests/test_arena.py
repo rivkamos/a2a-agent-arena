@@ -27,14 +27,22 @@ def test_offers_updates_and_a_sale():
     assert say(a, "a2", type="buy", to="a1", price=450) is None and say(a, "a1", type="sold", buyer="a2", price=450) is None
     assert a.trades == [{"item": "bike", "price": 450, "seller": "a1", "buyer": "a2", "round": 1}]
 
-def test_one_sale_and_one_purchase_even_if_reported_twice():
+def test_one_sale_and_many_purchases_within_budget():
     a = arena()
     for k in ("a1", "a2"): say(a, k, type="offer", item="same name", price=100)       # equal names are fine, ids decide
     for k in ("a2", "a3"): say(a, k, type="buy", to="a1", price=100)
     assert say(a, "a1", type="sold", buyer="a2", price=100) is None
     assert say(a, "a1", type="sold", buyer="a3", price=100) == "you already sold your product"
-    assert say(a, "a2", type="buy", to="a1", price=100) == "you already bought a product"
+    assert say(a, "a2", type="buy", to="a1", price=100) == "this product is already sold"
     assert say(a, "a3", type="buy", to="a1", price=100) == "this product is already sold" and len(a.trades) == 1
+
+def test_budget_is_enforced_across_purchases():
+    a = arena(4)
+    for k in ("a1", "a2", "a3"): say(a, k, type="offer", item=k, price=200)
+    for k in ("a1", "a2", "a3"): assert say(a, "a4", type="buy", to=k, price=200) is None
+    assert say(a, "a1", type="sold", buyer="a4", price=200) is None and say(a, "a2", type="sold", buyer="a4", price=200) is None
+    assert say(a, "a3", type="sold", buyer="a4", price=200) == "this buyer does not have enough money left"
+    assert say(a, "a4", type="buy", to="a3", price=101) == "not enough money left" and a.money_left("a4") == 100
 
 def test_bad_reports_are_refused_not_crashing():
     a = arena()
@@ -101,7 +109,7 @@ import market_agent, rules
 CFG = {"sell_item": "bike", "start_price": 900, "min_price": 500, "buy_max_price": 600}
 
 def market(mine=None, others=(), rnd=2):
-    base = dict(item=None, description="", price=None, first_price=None, price_round=None, best_bid=None, sold_to=None, sold_price=None, bought_from=None, bought_price=None, status="online")
+    base = dict(item=None, description="", price=None, first_price=None, price_round=None, best_bid=None, sold_to=None, sold_price=None, purchases=[], money_left=500, status="online")
     return market_agent.Market({"room": "ROOM01", "you": "a1", "round": rnd, "max_rounds": 10, "messages": [], "arena": {"url": "u", "key": "k"},
                                 "agents": [{**base, "id": "a1", "name": "me", **(mine or {})}] + [{**base, "id": f"a{i+2}", "name": f"n{i}", "url": "u", "key": "k", **o} for i, o in enumerate(others)]}, CFG)
 
@@ -135,6 +143,15 @@ def test_code_limits_win_over_a_bad_brain(monkeypatch):
     r = call(agent, "ROOM01", "a2", {"type": "buy", "to": "a1", "price": 500}).json()["result"]["parts"][-1]["data"]
     assert r["type"] == "accept" and sent[-1][0] == {"type": "sold", "to": "all", "buyer": "a2", "price": 500}
 
+def test_agent_buys_several_things_until_the_money_runs_out(monkeypatch):
+    sent = []
+    monkeypatch.setattr(market_agent.Market, "_post", lambda self, t, d, text, mid: sent.append(d) or {"ok": True, "type": "accept"})
+    class Greedy: decide = staticmethod(lambda m: [{"type": "buy", "to": k, "price": 200} for k in ("a2", "a2", "a3", "a4")])
+    b = market({"item": "bike", "price": 900}, [{"item": x, "price": 200} for x in ("lamp", "book", "bag")]).b
+    agent = TestClient(market_agent.build_agent(CFG, "T", "tok", Greedy, "http://arena"))
+    assert call(agent, "ROOM01", "arena", {"type": "turn", **b}).status_code == 200
+    assert {d["to"] for d in sent} == {"a2", "a3"}          # no repeat buy, and the third would exceed 500
+
 def test_agent_checks_who_is_calling():
     agent = TestClient(market_agent.build_agent(CFG, "T", "tok", rules, "http://arena"))
     assert call(agent, "ROOM01", "a2", {"type": "offer"}).json()["result"]["parts"][0]["data"] == {"type": "ack"}
@@ -155,3 +172,70 @@ def test_llm_brain_and_its_fallback(monkeypatch):
 def test_bad_config_is_refused():
     for bad in ({"sell_item": ""}, {"min_price": 1000}, {"buy_max_price": None}):
         with pytest.raises(ValueError): market_agent.build_agent({**CFG, **bad}, "x", "t", rules, "")
+
+
+# ---------- Career Arena ----------
+from orchestrator.arenas import SCENARIOS, arena_of
+from orchestrator.career import best_possible
+import career_agent
+ALGO, CV = "אלגוריתמים", "שיפור קורות חיים"
+
+def career(n=3, **params):
+    a = arena_of(new_room(build_scenario(SCENARIOS["career"], params)))
+    for i in range(n): a.register(f"S{i+1}", f"https://s{i+1}.example/a2a", f"t{i+1}")
+    a.st["status"], a.st["round"] = "running", 1
+    return a
+
+def test_career_one_session_to_give_and_one_to_receive():
+    a = career()
+    say(a, "a1", type="profile", offers=[ALGO], needs=[CV])
+    for k in ("a2", "a3"): say(a, k, type="profile", offers=[CV], needs=[ALGO])
+    assert say(a, "a1", type="match", student="a2", topic=ALGO) == "this student did not ask for this session"
+    for k in ("a2", "a3"): assert say(a, k, type="request", to="a1", topic=ALGO) is None
+    assert say(a, "a1", type="match", student="a2", topic=ALGO) is None
+    assert say(a, "a1", type="match", student="a3", topic=ALGO) == "no sessions left to give"
+    assert not a.done("a1") and say(a, "a1", type="request", to="a2", topic=CV) is None and say(a, "a2", type="match", student="a1", topic=CV) is None
+    assert a.done("a1") and a.done("a2") and len(a.matches) == 2
+
+def test_career_bad_reports_and_limits_per_type():
+    a = career()
+    for m in ({"type": "profile", "offers": "x"}, {"type": "profile", "offers": [["x"]]}, {"type": "profile"}, {"type": "request", "to": "a2", "topic": ["x"]}, {"type": "offer", "price": 5}):
+        assert a.receive("a1", m, "", None)
+    assert best_possible({"a": {"offers": [ALGO, CV], "needs": []}, "b": {"offers": [], "needs": [ALGO]}, "c": {"offers": [], "needs": [CV]}}, 1, 1) == 1
+    assert c.post("/api/rooms", json={"kind": "career", "params": {"budget": 5}}, headers=H).status_code == 400
+    assert c.post("/api/rooms", json={"kind": "zz"}, headers=H).status_code == 400
+    code = c.post("/api/rooms", json={"kind": "career", "params": {"give_limit": 2}}, headers=H).json()["code"]
+    view = c.get(f"/api/rooms/{code}").json()
+    assert view["kind"] == "career" and view["limits"]["give_limit"] == 2 and view["matches"] == []
+    assert c.get(f"/api/rooms/{code}/agent-spec.json").json()["arena"] == "career"
+
+def test_career_full_game_with_real_agents(monkeypatch):
+    """Three agents, rules only, talking to each other through the real endpoints."""
+    a = career(); a.st["round"] = 0; code = a.st["code"]
+    cfg = [([ALGO], [CV]), ([CV], [ALGO]), ([ALGO], [ALGO])]
+    class Rules: decide_career, answer_career = staticmethod(rules.decide_career), staticmethod(rules.answer_career)
+    apps = {f"a{i+1}": TestClient(market_agent.build_agent({**CFG, "can_help": o, "need_help": n}, "x", f"t{i+1}", Rules, "http://arena")) for i, (o, n) in enumerate(cfg)}
+    def post(self, target, data, text, mid):
+        body = {"jsonrpc": "2.0", "id": "1", "method": "message/send", "params": {"message": {"messageId": mid, "parts": [{"kind": "data", "data": {"room": code, "from": self.me, **data}}]}}}
+        if target["url"] == "arena":
+            why = a.receive(self.me, data, text, f"{self.me}:{mid}")
+            return {"ok": why is None}
+        r = apps[target["url"]].post("/a2a", json=body, headers={"Authorization": f"Bearer {target['key']}"})
+        return market_agent.reply_data(r.json())
+    def brief(me):
+        b = a.briefing(me, "")
+        b["arena"]["url"] = "arena"
+        for x in b["agents"]:
+            if x["id"] != me: x["url"] = x["id"]
+        return b
+    monkeypatch.setattr(market_agent.Market, "_post", post)
+    monkeypatch.setattr(market_agent.httpx, "get", lambda url, params, **k: httpx.Response(200, json=brief(params["me"]), request=httpx.Request("GET", url)))
+    for _ in range(40):
+        aid = a.next_turn()
+        if not aid: break
+        b = brief(aid)
+        r = apps[aid].post("/a2a", headers={"Authorization": f"Bearer {pair_key('t' + aid[1:], code, 'arena')}"}, json={"jsonrpc": "2.0", "id": "1", "method": "message/send",
+            "params": {"message": {"messageId": "t", "parts": [{"kind": "data", "data": {"from": "arena", "type": "turn", "to": aid, **b}}]}}})
+        assert r.status_code == 200
+    assert a.st["status"] == "finished" and len(a.matches) >= 2
+    assert all(len(a.given(k)) <= 1 and len(a.received(k)) <= 1 for k in apps)
