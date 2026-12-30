@@ -239,3 +239,9 @@ def test_career_full_game_with_real_agents(monkeypatch):
         assert r.status_code == 200
     assert a.st["status"] == "finished" and len(a.matches) >= 2
     assert all(len(a.given(k)) <= 1 and len(a.received(k)) <= 1 for k in apps)
+
+def test_prices_from_the_a2a_sdk_arrive_as_floats():
+    a = arena()
+    assert say(a, "a1", type="offer", item="bike", price=300.0) is None and type(a.market["a1"]["price"]) is int
+    assert say(a, "a2", type="buy", to="a1", price=300.0) is None and say(a, "a1", type="sold", buyer="a2", price=300.0) is None
+    assert say(a, "a3", type="offer", item="x", price=10.5) == "price must be a positive whole number"

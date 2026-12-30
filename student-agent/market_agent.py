@@ -108,6 +108,7 @@ def build_agent(config, name, token, brain, arena_url):
     def a2a(body: dict, authorization: str = Header("")):
         try:
             data = next(p["data"] for p in body["params"]["message"]["parts"] if p.get("kind") == "data")
+            data = {k: int(v) if isinstance(v, float) and v.is_integer() else v for k, v in data.items()}    # the A2A SDK sends 300 as 300.0
             room, sender, kind = str(data["room"]), str(data["from"]), data.get("type")
         except (KeyError, TypeError, StopIteration, AttributeError): raise HTTPException(400, "expected an A2A message with a data part")
         if not token or not hmac.compare_digest(authorization.encode(), f"Bearer {pair_key(token, room, sender)}".encode()): raise HTTPException(401, "bad key")

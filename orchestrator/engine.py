@@ -15,6 +15,11 @@ def pair_key(token, room, sender):
     return hmac.new(token.encode(), f"{room}:{sender}".encode(), hashlib.sha256).hexdigest()
 
 
+def whole_numbers(data):
+    """The A2A SDK sends every number as a float (300.0). Turn whole ones back into integers."""
+    return {k: int(v) if isinstance(v, float) and v.is_integer() else v for k, v in data.items()}
+
+
 def new_room(scenario, group=""):
     alpha = string.ascii_uppercase + string.digits
     return {"code": "".join(secrets.choice(alpha) for _ in range(6)), "admin_key": secrets.token_urlsafe(12), "secret": secrets.token_urlsafe(24),
@@ -106,6 +111,7 @@ class Arena:
         """Record one reported message. Returns None if it is fine, or the reason it was refused."""
         st, kind, to, price = self.st, msg.get("type"), msg.get("to"), msg.get("price")
         if st["status"] != "running": return "the market is not open"
+        msg = whole_numbers(msg)
         if message_id in st["seen"]: return None                               # a retry of something already recorded
         st["reports"][aid] = st["reports"].get(aid, 0) + 1
         if st["reports"][aid] > MAX_REPORTS_PER_ROUND: return "too many messages in one round"
